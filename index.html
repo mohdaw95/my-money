@@ -315,7 +315,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-11-23-liquid';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-01-sms-date';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -1917,6 +1917,8 @@ function doTransfer(from){
 
 /* ---------------- HISTORY / LOG ---------------- */
 /* effects = [{account,delta}] applied to balances (reversed on delete). edit = {kind,account,cur} for editable rows. */
+/* local calendar date of a server timestamp; ignores missing / future / very old values */
+function tsDate(ts){ ts=+ts; if(!(ts>0)) return ''; const now=Date.now(); if(ts>now+3600e3 || ts<now-90*86400e3) return ''; const d=new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function tsTime(ts){ if(!ts)return ''; const d=new Date(ts); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
 /* pull a merchant/shop name out of a bank SMS */
 function smsMerchant(raw){
@@ -2650,7 +2652,7 @@ function applyInboxItem(it){
   const merchant=smsMerchant(it.raw);
   const det=merchant||(it.detail&&it.detail.trim())||(it.raw?(''+it.raw).slice(0,45):'Bank SMS');
   const time=smsTime(it.raw)||tsTime(it.ts);
-  const date=it.date||today();
+  const date=it.date||tsDate(it.ts)||today();   // the day the message ARRIVED (server timestamp), not the day I opened the app
   const hasAmount = rawAmount && rawAmount>0;
   const hasBalance = !isNaN(p.availBalance);
   if(!hasAmount && !hasBalance) return false;
