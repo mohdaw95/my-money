@@ -316,7 +316,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-sent-is-expense';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-cash-history';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -368,7 +368,7 @@ function monthBalanceDiff(mo){
   if(closing==null||opening==null) return null;
   return {opening,closing,diff:closing-opening,kind:useNw?'net worth':'accounts'};
 }
-function save(){ S.updatedAt=Date.now(); try{ logDiff(); }catch(e){} recordDailyBalance(); localStorage.setItem(LS, JSON.stringify(S)); render(); cloudPushSoon(); }
+function save(){ S.updatedAt=Date.now(); try{ cashHistTrack(); }catch(e){} try{ logDiff(); }catch(e){} recordDailyBalance(); localStorage.setItem(LS, JSON.stringify(S)); render(); cloudPushSoon(); }
 /* ---------------- LOG IT: a history of everything I do in the app (time + date, filter by section) ----------------
    Built by comparing the data before and after each save, so every screen is covered without touching it.
    Things that happen by themselves (bank messages, cloud sync, rate updates, one-time fixes) are not logged. */
@@ -439,7 +439,7 @@ function logDiff(){
   each('gold',(t,o,n)=>{ const g=n||o; add('Gold',(t==='add'?'Gold added: ':t==='del'?'Gold removed: ':'Gold edited: ')+(g.grams||0)+' g'+(t==='chg'?' — '+logChanges(o,n,['id']):'')); });
   each('sellers',(t,o,n)=>{ const r=n||o; add('Sellers',(t==='add'?'Seller added: ':t==='del'?'Seller removed: ':'Seller edited: ')+(r.name||'')); });
   // balances typed by hand
-  Object.keys(now.accounts).forEach(k=>{ const a=+b.accounts[k]||0, c=+now.accounts[k]||0; if(Math.abs(a-c)>=0.005) add('Accounts','Balance: '+accName(k)+' '+money(a,accCurrency(k))+' → '+money(c,accCurrency(k))); });
+  Object.keys(now.accounts).forEach(k=>{ const a=+b.accounts[k]||0, c=+now.accounts[k]||0; if(Math.abs(a-c)>=0.005){ const cl=k==='cash'?(S.cashLog||[]).slice(-1)[0]:null; add('Accounts','Balance: '+accName(k)+' '+money(a,accCurrency(k))+' → '+money(c,accCurrency(k))+(cl&&cl.note&&Date.now()-cl.ts<3000?' · why: '+cl.note:'')); } });
   // settings
   if(b.salary!==now.salary) add('Settings','Automatic salary changed');
   Object.keys(LOG_SET).forEach(k=>{ if(b.settings[k]===now.settings[k]) return; const o=JSON.parse(b.settings[k]), n=JSON.parse(now.settings[k]);
@@ -1980,25 +1980,77 @@ function openAccount(a){
 
    <label class="f">✎ Edit balance directly (${cur})</label>
    <input id="accBal" type="text" inputmode="decimal" value="${bal}">
+   ${a==='cash'?`<label class="f">Why did it change? <span class="dim" style="font-weight:500">(optional)</span></label><input id="accWhy" placeholder="e.g. petrol, barber, gift">`:''}
    <button class="btn" onclick="setAccBal('${a}')">Save balance</button>
 
    <label class="f" style="margin-top:18px">Or quick adjust</label>
    <div class="amtrow"><input id="adjAmt" type="text" inputmode="decimal" placeholder="amount in ${cur}"><select id="adjMode"><option value="add">➕ Add</option><option value="sub">➖ Subtract</option></select></div>
    <button class="btn ghost" onclick="adjAcc('${a}')">Apply adjustment</button>
    <button class="btn ghost" onclick="transferOpen('${a}')">🔁 Transfer to other account</button>
+   ${a==='cash'?cashHistHtml():''}
   `);
 }
+/* ---- Cash history: every time the cash balance changes — what it was, what it became, when, and (optional) why ---- */
+let _cashNote='', _cashTxn=null;
+function cashWhen(e){ const d=new Date(e.ts), dl=d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}); return e.day?dl:dl+', '+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}); }
+function cashHistTrack(){
+  const L=S.cashLog=S.cashLog||[];
+  const b=_logBase?+_logBase.accounts.cash||0:(L.length?+L[L.length-1].after:null), n=+S.accounts.cash||0;
+  if(b==null || Math.abs(b-n)<0.005){ return; }
+  let note=_cashNote||'';
+  if(!note && _logBase){ const added=S.txns.filter(t=>!(t.id in _logBase.txns) && !t.cashSpend); if(added.length===1) note=(added[0].title||'').replace(/\s+/g,' ').slice(0,60); }   // e.g. an expense paid from cash, a car paid in cash
+  L.push({id:uid(),ts:Date.now(),before:Math.round(b*100)/100,after:Math.round(n*100)/100,note,txnId:_cashTxn||null});
+  _cashNote=''; _cashTxn=null;
+  if(L.length>500) S.cashLog=L.slice(-500);
+}
+function cashHistHtml(){
+  const cur=accCurrency('cash'), L=(S.cashLog||[]).slice().reverse(), m=v=>fmt(+v||0,cur,(+v||0)%1?2:0);
+  if(!L.length) return `<div class="sec" style="margin-top:18px"><h3>🕑 Cash history</h3></div><p class="hint">No changes recorded yet. From now, every change of the cash balance is listed here.</p>`;
+  const first=L[L.length-1];
+  return `<div class="sec" style="margin-top:18px"><h3>🕑 Cash history</h3></div>
+   <div class="kv"><span><b>${m(S.accounts.cash)}</b> <span class="dim" style="font-size:11px">now · since ${cashWhen(L[0])}</span></span><span></span></div>
+   ${L.map(e=>{ const d=e.after-e.before; return `<div class="kv" style="align-items:flex-start"><span style="flex:1;min-width:0"><span class="dim" style="font-size:11px">${cashWhen(e)}</span><br>${m(e.before)} → <b>${m(e.after)}</b><br><a onclick="openCashNote('${e.id}')" style="font-size:12px;word-break:break-word">${e.note?'📝 '+esc(e.note):'＋ add why'}</a></span><span style="font-weight:800;color:${d<0?'var(--red)':'var(--green)'}">${d<0?'−':'+'}${m(Math.abs(d))}</span></div>`; }).join('')}
+   <div class="kv"><span>${m(first.before)} <span class="dim" style="font-size:11px">before that${first.since?' · on record since '+first.since:''}</span></span><span></span></div>`;
+}
+function openCashNote(id){
+  const e=(S.cashLog||[]).find(x=>x.id===id); if(!e) return;
+  const cur=accCurrency('cash');
+  openSheet(`
+   <h2>📝 Why did cash change?</h2>
+   <div class="kv"><span>${cashWhen(e)}</span><span>${fmt(e.before,cur)} → ${fmt(e.after,cur)}</span></div>
+   <label class="f">Reason</label><input id="cnNote" value="${esc(e.note||'')}" placeholder="e.g. petrol, barber, gift">
+   <button class="btn" onclick="saveCashNote('${id}')">Save</button>
+   <button class="btn ghost" onclick="openAccount('cash')">← Back</button>
+  `);
+}
+function saveCashNote(id){
+  const e=(S.cashLog||[]).find(x=>x.id===id); if(!e) return;
+  const old=e.note||'', note=document.getElementById('cnNote').value.trim(); e.note=note;
+  const x=e.txnId?S.txns.find(t=>t.id===e.txnId):null;                    // keep the linked cash-spending expense named the same
+  if(x && note && (x.title==='Cash spending'||x.title===old)){ x.title=note; if(x.edit) x.edit.detail=note; }
+  save(); openAccount('cash'); toast('Saved');
+}
+function migrateCashLogV1(){   // seed the history from the daily cloud backups: cash was 3,810 from 14 Nov 2026, and 2,700 by 23 Nov 2026
+  if(S.settings.cashLogV1) return; S.settings.cashLogV1=true;
+  if(!(S.cashLog&&S.cashLog.length)){
+    S.cashLog=[{id:'cl-seed1',ts:new Date(2026,10,23,12,0).getTime(),before:3810,after:2700,note:'',day:true,since:'14 Nov 2026'}];
+    const c=Math.round((+S.accounts.cash||0)*100)/100; if(Math.abs(c-2700)>=0.005) S.cashLog.push({id:'cl-seed2',ts:Date.now(),before:2700,after:c,note:'',day:true});
+  }
+  save();
+}
 /* Cash: when I lower the cash balance by hand, the difference was spent → log it as an expense (no extra balance effect) */
-function logCashSpend(a, before, after){
+function logCashSpend(a, before, after, why){
   if(a!=='cash' || !(before-after>0.009)) return null;
   const amt=Math.round((before-after)*100)/100, cur=accCurrency('cash');
-  S.txns.push({id:uid(),emoji:'💵',title:'Cash spending',sub:'Cash · balance lowered '+fmt(before,cur)+' → '+fmt(after,cur),amount:amt,currency:cur,dir:-1,date:today(),time:tsTime(Date.now()),effects:null,edit:{kind:'expense',account:'cash',detail:'Cash spending'},cat:'General',cashSpend:true});
+  S.txns.push({id:uid(),emoji:'💵',title:why||'Cash spending',sub:'Cash · balance lowered '+fmt(before,cur)+' → '+fmt(after,cur),amount:amt,currency:cur,dir:-1,date:today(),time:tsTime(Date.now()),effects:null,edit:{kind:'expense',account:'cash',detail:why||'Cash spending'},cat:'General',cashSpend:true});
   return S.txns[S.txns.length-1].id;
 }
 function setAccBal(a){
   const v=num(document.getElementById('accBal').value);
   if(isNaN(v))return toast('Enter a number');
-  const before=S.accounts[a]||0; S.accounts[a]=v; const id=logCashSpend(a,before,v);
+  const why=a==='cash'?((document.getElementById('accWhy')||{}).value||'').trim():'';
+  const before=S.accounts[a]||0; S.accounts[a]=v; const id=logCashSpend(a,before,v,why);
+  if(a==='cash'){ _cashNote=why; _cashTxn=id; }
   save(); if(id){ _sheetBack=null; editTxn(id); toast('Cash spending logged · pick a category'); } else { closeSheet(); toast(accName(a)+' balance updated'); }
 }
 function adjAcc(a){
@@ -2006,7 +2058,9 @@ function adjAcc(a){
   if(isNaN(v))return toast('Enter amount');
   const before=S.accounts[a]||0;
   if(mode==='set')S.accounts[a]=v; else if(mode==='add')S.accounts[a]+=v; else S.accounts[a]-=v;
-  const id=logCashSpend(a,before,S.accounts[a]);
+  const why=a==='cash'?((document.getElementById('accWhy')||{}).value||'').trim():'';
+  const id=logCashSpend(a,before,S.accounts[a],why);
+  if(a==='cash'){ _cashNote=why; _cashTxn=id; }
   save(); if(id){ _sheetBack=null; editTxn(id); toast('Cash spending logged · pick a category'); } else { closeSheet(); toast('Updated'); }
 }
 function transferOpen(from){
@@ -2581,7 +2635,7 @@ async function syncCloud(opts){
       S={...clone(DEFAULT),...d.state}; localStorage.setItem(LS,JSON.stringify(S));
       _logBase=null;                                          // Log it: what the cloud brings is not something I did
       retitleOldSms();                                        // re-title merchants on the freshly-adopted data
-      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // re-apply one-time migrations to adopted data
+      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); runAutoRecurring();   // re-apply one-time migrations to adopted data
       render(); logRebase();
     }
     const ri=await fetch(base+'/inbox',{headers:cloudHeaders()});
@@ -3292,7 +3346,7 @@ migrateEsraaSplit();      // Shopping↔Esraa rename split (once)
 migrateUaeRate();         // UAE default car revenue 850 → 500 (once)
 migrateCatMemory();       // re-key learned categories to the smarter merchant keys (once)
 runAutoSalary();          // add this month's salary automatically if due
-seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
+seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
 recordDailyBalance();     // snapshot today's total balance for the monthly Difference field
 render();
 logRebase();              // Log it: from here on, every change I make is recorded
