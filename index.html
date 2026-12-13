@@ -315,7 +315,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-01-sms-date';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-insp-in-receivable';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -512,7 +512,8 @@ function render(){
 
   // cars list — pending (receivable) first, then newest date first
   const cars=[...S.cars].sort((a,b)=>{
-    const ap=a.status==='receivable'?0:1, bp=b.status==='receivable'?0:1;
+    const owed=c=>c.status==='receivable'||(c.status==='inspection'&&!c.inspReceived);
+    const ap=owed(a)?0:1, bp=owed(b)?0:1;
     return ap!==bp ? ap-bp : (b.date||'').localeCompare(a.date||'');
   });
   document.getElementById('carsList').innerHTML = cars.length? (cars.slice(0,3).map(c=>`
@@ -520,10 +521,10 @@ function render(){
       <div class="em">🚗</div>
       <div class="mid">
         ${carTitleHtml(c)}
-        <div class="s">${c.status==='inspection'?'🔍 Inspection':(c.status==='receivable'?'Receivable':(c.account?'Received → '+accName(c.account):'Received'))} · ${fmtDate(c.date)}</div>
+        <div class="s">${c.status==='inspection'?(c.inspReceived?'🔍 Inspection · ✓ received':'🔍 Inspection · not received yet'):(c.status==='receivable'?'Receivable':(c.account?'Received → '+accName(c.account):'Received'))} · ${fmtDate(c.date)}</div>
       </div>
       <div style="text-align:right">
-        <div class="amt ${c.status==='paid'?'pos':''}">${fmt(c.amount,c.currency)}</div>
+        <div class="amt ${c.status==='paid'||(c.status==='inspection'&&c.inspReceived)?'pos':''}">${fmt(c.amount,c.currency)}</div>
         ${c.currency!=='JOD'?`<div class="sub" style="font-size:11px">≈ ${fmt(fromQAR(toQAR(c.amount,c.currency),'JOD'),'JOD')}</div>`:''}
         ${c.status==='receivable'?`<button class="del" style="color:var(--green)" onclick="markPaid('${c.id}')">Mark paid →</button>`:(c.status==='inspection'&&!c.inspReceived?`<button class="del" style="color:var(--green)" onclick="markInspReceived('${c.id}',true)">Mark received →</button>`:`<span class="badge paid">${c.status==='inspection'?'RECEIVED':'PAID'}</span>`)}
         <div class="row" style="gap:8px;justify-content:flex-end"><button class="del" style="color:var(--accent)" onclick="editCar('${c.id}')">Edit</button><button class="del" onclick="delCar('${c.id}')">Delete</button></div>
@@ -1495,10 +1496,10 @@ function doBulkInspReceived(){ const ids=[...document.querySelectorAll('.birChk'
 function carRow(c,received){
   return `<div class="item"><div class="em">🚗</div><div class="mid" style="min-width:0">
       ${carTitleHtml(c)}
-      <div class="s">${c.status==='inspection'?(c.inspReceived?'🔍 Inspection · ✓ received':'🔍 Inspection · pending'):(received?(c.account?'✓ Received → '+accName(c.account):'✓ Received'):'Receivable')} · ${fmtDate(c.date)}${c.buyPrice?' · buy '+fmt(c.buyPrice,'QAR'):''}</div></div>
-      <div style="text-align:right"><div class="amt ${received?'pos':''}">${fmt(c.amount,c.currency)}</div>
+      <div class="s">${c.status==='inspection'?(c.inspReceived?'🔍 Inspection · ✓ received':'🔍 Inspection · not received yet'):(received?(c.account?'✓ Received → '+accName(c.account):'✓ Received'):'Receivable')} · ${fmtDate(c.date)}${c.buyPrice?' · buy '+fmt(c.buyPrice,'QAR'):''}</div></div>
+      <div style="text-align:right"><div class="amt ${received&&!(c.status==='inspection'&&!c.inspReceived)?'pos':''}">${fmt(c.amount,c.currency)}</div>
       ${c.currency!=='JOD'?`<div class="sub" style="font-size:11px">≈ ${fmt(fromQAR(toQAR(c.amount,c.currency),'JOD'),'JOD')}</div>`:''}
-      ${!received?`<button class="del" style="color:var(--green)" onclick="markPaid('${c.id}')">Mark paid →</button>`:''}
+      ${!received&&c.status!=='inspection'?`<button class="del" style="color:var(--green)" onclick="markPaid('${c.id}')">Mark paid →</button>`:''}
       ${c.status==='inspection'?(c.inspReceived?`<button class="del" onclick="markInspReceived('${c.id}',false)">Undo received</button>`:`<button class="del" style="color:var(--green)" onclick="markInspReceived('${c.id}',true)">Mark received →</button>`):''}
       <div class="row" style="gap:8px;justify-content:flex-end"><button class="del" style="color:var(--accent)" onclick="editCar('${c.id}')">Edit</button><button class="del" onclick="delCar('${c.id}')">Delete</button></div></div>
     </div>`;
@@ -1513,17 +1514,19 @@ function openCars(){
   const pendTot=pending.reduce((s,c)=>s+toQAR(c.amount,c.currency),0)+inspPendTot;   // inspections count toward receivable
   const paidTot=paid.reduce((s,c)=>s+toQAR(c.amount,c.currency),0);
   const inspTot=inspections.reduce((s,c)=>s+toQAR(c.amount,c.currency),0);
+  const owed=[...pending,...inspPend].sort(bydate);                 // one list: cars not paid yet + inspections done but not collected
+  const inspDone=inspections.filter(c=>c.inspReceived), inspDoneTot=inspDone.reduce((s,c)=>s+toQAR(c.amount,c.currency),0);
   // group received (history) by month, newest month first
   const byMonth={}; paid.forEach(c=>{ const mo=(c.date||today()).slice(0,7); (byMonth[mo]=byMonth[mo]||[]).push(c); });
   const months=Object.keys(byMonth).sort().reverse();
   openSheet(`
    <h2>🚗 Cars</h2>
    <div class="kv"><span style="font-weight:800;color:var(--green)">📥 Receivable · ${pending.length} pending${inspPend.length?' + '+inspPend.length+' inspection'+(inspPend.length>1?'s':''):''}</span><span style="font-weight:800;color:var(--green)">${fmt(pendTot,'QAR')}</span></div>
-   <div class="list" style="margin-top:6px">${pending.length?pending.map(c=>carRow(c,false)).join(''):'<div class="empty">Nothing pending — all received 🎉</div>'}</div>
-   ${inspections.length?`
-   <div class="kv" style="margin-top:16px"><span style="font-weight:800">🔍 Inspection only · ${inspPend.length} pending <span class="s">(in receivable total)</span></span><span style="font-weight:800">${fmt(inspPendTot,'QAR')}</span></div>
    ${inspPend.length>1?`<button class="btn ghost" style="margin-top:6px" onclick="openBulkInspReceived()">☑︎ Select inspections to mark received</button>`:''}
-   <div class="list" style="margin-top:6px;opacity:.82">${inspections.map(c=>carRow(c,true)).join('')}</div>`:''}
+   <div class="list" style="margin-top:6px">${owed.length?owed.map(c=>carRow(c,c.status==='inspection')).join(''):'<div class="empty">Nothing pending — all received 🎉</div>'}</div>
+   ${inspDone.length?`
+   <div class="kv" style="margin-top:16px"><span style="font-weight:800">🔍 Inspections · received</span><span style="font-weight:800;color:var(--green)">${fmt(inspDoneTot,'QAR')}</span></div>
+   <div class="list" style="margin-top:6px;opacity:.72">${inspDone.map(c=>carRow(c,true)).join('')}</div>`:''}
    ${paid.length?`
    <div class="kv" style="margin-top:16px"><span style="font-weight:800">✓ Received · history</span><span style="font-weight:800;color:var(--green)">${fmt(paidTot,'QAR')}</span></div>
    ${months.map(mo=>{ const cs=byMonth[mo].slice().sort(bydate); const mt=cs.reduce((s,c)=>s+toQAR(c.amount,c.currency),0);
