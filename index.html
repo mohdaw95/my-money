@@ -316,7 +316,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-log-it';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-sent-is-expense';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -2653,7 +2653,9 @@ function parseSms(raw){
   const debit=/debited|\bdebit\b|purchase|withdraw|spent|deducted|payment|\bpos\b|paid|\bused\b|شراء|سحب|خصم|دفع|مشترى/i.test(raw);
   // money sent TO me: "There was a fund transfer to your account … From Alias: … Name: …" / "Your account was credited"
   const moneyIn=/transfer(?:red)?\s+to\s+your\s+account|from\s+alias|account\s+was\s+credited|credited\s+to\s+your\s+account|تم\s*(?:إيداع|ايداع)|حوالة\s*واردة/i.test(raw) && !/to\s+alias/i.test(raw);
-  const type = (moneyIn || (credit && !debit)) ? 'income' : 'expense';
+  // money I SENT to someone ("Your funds transfer request … To Alias: …", also company aliases CR-…) is always an expense (user rule)
+  const moneyOut=/to\s+alias|funds?\s+transfer\s+request/i.test(raw);
+  const type = moneyOut ? 'expense' : (moneyIn || (credit && !debit)) ? 'income' : 'expense';
   return {amount,amtCur,availBalance,balCur,type};
 }
 /* auto-categorise an expense from its merchant / message text */
@@ -2791,9 +2793,8 @@ function applyInboxItem(it){
   if(hasAmount){
     if(type==='income'){
       const inName=smsSender(it.raw);                 // who sent it, when the bank says so
-      const inDet=inName?('From '+inName):(/salary|راتب/i.test(it.raw||'')?'Salary received':(/to\s+alias/i.test(it.raw||'')?det:'Money received'));
-      const outCr=/to\s+alias/i.test(it.raw||'');       // a transfer I SENT to a company alias (CR-…): kept exactly as before
-      log('📩',inDet,outCr?('Bank SMS → '+accName(acc)+fx):('Money in → '+accName(acc)+fx+' · balance only, not counted'),amount,cur,1,date,null,{kind:'income',account:acc,detail:inDet});
+      const inDet=inName?('From '+inName):(/salary|راتب/i.test(it.raw||'')?'Salary received':'Money received');
+      log('📩',inDet,'Money in → '+accName(acc)+fx+' · balance only, not counted',amount,cur,1,date,null,{kind:'income',account:acc,detail:inDet});
     }else{
       log('📩',det,'Bank SMS · '+accName(acc)+fx,amount,cur,-1,date,null,{kind:'expense',account:acc,detail:det});
       { const nx=S.txns[S.txns.length-1]; const mk=merchantKey(nx); nx.cat=it.category||(isFixedItem({...nx,raw:it.raw})?FIXED_CAT:null)||(S.settings.catMemory||{})[mk]||categorize(it.raw||det); if(nx.cat===FIXED_CAT) nx.fixed=true; }   // learned merchant wins for NEW entries
