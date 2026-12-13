@@ -310,7 +310,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-savings-as-before';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-fees-under-5';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -2900,13 +2900,13 @@ function setMerchantCat(i,cat){
    so a Fawran (or any) transfer isn't counted twice (once for the OTP, once for the actual debit) */
 function isOtp(raw){ return /\botp\b|one[\s-]?time\s+(password|passcode|pin|code)|verification\s+code|\bpasscode\b|security\s+code|رمز\s*التحقق|رمز\s*الدخول|كلمة\s*المرور\s*لمرة|رمز\s*لمرة|لا\s*تشاركه?|رمز\s*سري/i.test(''+(raw||'')); }
 /* Bank fees (user, 13 Dec 2026): anything like a bank charge goes into ONE line per month, not one entry per message.
-   A fee = a message that names a fee/charge, or a plain "Your account was debited" with no shop and a small amount (0.5 Fawran fee, 2, 30…). */
+   A fee = under 5 QAR AND a bank charge: a message that names a fee/charge, or a plain "Your account was debited" with no shop (0.5 Fawran fee, 2). */
 const BANK_FEE_CAT='Bank fees';
 function isBankFee(raw,amountQAR){
   const s=(''+(raw||''));
   if(/to\s+alias|purchase|location\s*:|cheque|شراء|كليك/i.test(s)) return false;
-  if(/\b(fee|fees|charge|charges|commission)\b|رسوم|عمولة/i.test(s)) return (+amountQAR||0)<=100;
-  return /account\s+was\s+debited/i.test(s) && (+amountQAR||0)<=50;
+  if(!((+amountQAR||0)<5)) return false;                       // user: only amounts under 5 QAR
+  return /\b(fee|fees|charge|charges|commission)\b|رسوم|عمولة/i.test(s) || /account\s+was\s+debited/i.test(s);
 }
 function addBankFee(amountQAR,date,time,acc){
   const mo=(date||today()).slice(0,7), name='Bank fees · '+monthLabel(mo);
