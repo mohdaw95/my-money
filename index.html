@@ -189,6 +189,7 @@
   <div class="list" id="histList"></div>
 
   <button class="btn" style="background:var(--amber);color:#241d0e;margin-top:18px" onclick="openUrgentExit()">🚪 Urgent Exit — total if I leave now</button>
+  <button class="btn ghost" style="margin-top:10px" onclick="openActLog('All')">📜 Log it</button>
 </div>
 
 <!-- ============ SHEET ============ -->
@@ -315,7 +316,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-exit-assets';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-log-it';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -367,7 +368,107 @@ function monthBalanceDiff(mo){
   if(closing==null||opening==null) return null;
   return {opening,closing,diff:closing-opening,kind:useNw?'net worth':'accounts'};
 }
-function save(){ S.updatedAt=Date.now(); recordDailyBalance(); localStorage.setItem(LS, JSON.stringify(S)); render(); cloudPushSoon(); }
+function save(){ S.updatedAt=Date.now(); try{ logDiff(); }catch(e){} recordDailyBalance(); localStorage.setItem(LS, JSON.stringify(S)); render(); cloudPushSoon(); }
+/* ---------------- LOG IT: a history of everything I do in the app (time + date, filter by section) ----------------
+   Built by comparing the data before and after each save, so every screen is covered without touching it.
+   Things that happen by themselves (bank messages, cloud sync, rate updates, one-time fixes) are not logged. */
+let _logBase=null, _logSec='All', _logN=200;
+const LOG_SET={monthlySalary:'Monthly salary',salaryByMonth:'Salary for a month',savingsByMonth:'Manual savings',carRevOverride:'Car revenue override',expOverride:'Expense override',exitBasic:'Exit: end-of-service basic',exitStart:'Exit: company start date',exitItems:'Exit items',fxFixed:'Travel rates',recurring:'Fixed monthly expenses',customCats:'Categories',catRename:'Category names',avgExclude:'Avg/day exclusions',carRevUAE:'Car revenue per car (UAE)',carRevQatar:'Car revenue per car (Qatar)',cloudUrl:'Cloud connection'};
+function logSnap(){
+  const m=a=>{ const o={}; (a||[]).forEach(x=>{ if(x&&x.id) o[x.id]=JSON.stringify(x); }); return o; };
+  const st={}; Object.keys(LOG_SET).forEach(k=>st[k]=JSON.stringify(S.settings[k]==null?null:S.settings[k]));
+  return {txns:m(S.txns),cars:m(S.cars),pr:m(S.pr),gold:m(S.gold),sellers:m(S.sellers),assets:m(S.assets),carRevEntries:m(S.carRevEntries),accounts:{...S.accounts},salary:JSON.stringify(S.salary||null),settings:st};
+}
+function logRebase(){ try{ _logBase=logSnap(); }catch(e){ _logBase=null; } }
+function logFv(v){ return (v==null||v==='')?'—':(typeof v==='object'?'…':(''+v)); }
+function logChanges(o,n,skip,names){
+  return [...new Set([...Object.keys(o),...Object.keys(n)])].filter(k=>!skip.includes(k) && JSON.stringify(o[k]==null?null:o[k])!==JSON.stringify(n[k]==null?null:n[k]))
+    .map(k=>{ const a=o[k], c=n[k], lab=(names&&names[k])||k; return ((a&&typeof a==='object')||(c&&typeof c==='object')) ? lab+' changed' : lab+': '+logFv(a)+' → '+logFv(c); }).join(' · ');
+}
+function logTxnSec(x){ if(x.assetId||x.assetCost) return 'Assets'; if(x.src==='car'||x.emoji==='🚗') return 'Cars'; const k=x.edit&&x.edit.kind; if(k==='income'||k==='salary') return 'Revenue'; if(k==='expense'||x.dir<0) return 'Expenses'; return 'Other'; }
+function logDiff(){
+  if(!_logBase) return;
+  let now; try{ now=logSnap(); }catch(e){ return; }
+  const b=_logBase, out=[], add=(sec,text)=>out.push({sec,text});
+  const each=(k,fn)=>{ const B=b[k]||{}, N=now[k]||{};
+    Object.keys(N).forEach(id=>{ if(!(id in B)) fn('add',null,JSON.parse(N[id])); else if(B[id]!==N[id]) fn('chg',JSON.parse(B[id]),JSON.parse(N[id])); });
+    Object.keys(B).forEach(id=>{ if(!(id in N)) fn('del',JSON.parse(B[id]),null); }); };
+  const money=(a,c)=>fmt(+a||0,c||'QAR',(+a||0)%1?2:0);
+  // entries (expenses, revenue)
+  each('txns',(t,o,n)=>{ const x=n||o; if(x.src==='car'||x.assetCost) return;   // the car / asset line below already says it
+    const lab=(x.title||'Entry').replace(/\s+/g,' ').slice(0,60)+' · '+money(x.amount,x.currency);
+    if(t==='add') return add(logTxnSec(x),'Added: '+lab+(x.date?' · dated '+x.date:''));
+    if(t==='del') return add(logTxnSec(x),'Deleted: '+lab+(x.date?' · dated '+x.date:''));
+    if(o.dir!==n.dir && n.assetId && !o.assetId) return add('Assets','Moved to assets: '+lab);
+    if(o.dir!==n.dir && o.assetId && !n.assetId) return add('Assets','Back in expenses: '+lab);
+    let ch=logChanges(o,n,['sub','subOrig','edit','effects','catEdited','emoji','time','raw','fixed','assetId','notExpense','id'],{amount:'amount',date:'date',cat:'category',title:'name',currency:'currency',dir:'type'});
+    const ea=(o.edit||{}).account, na=(n.edit||{}).account; if(ea!==na) ch+=(ch?' · ':'')+'account: '+accName(ea||'—')+' → '+accName(na||'—');
+    if(ch) add(logTxnSec(n),'Edited: '+(o.title||'Entry').replace(/\s+/g,' ').slice(0,60)+' — '+ch);
+  });
+  // cars
+  each('cars',(t,o,n)=>{ const c=n||o, lab=(c.detail||'Car')+' · '+money(c.amount,c.currency);
+    if(t==='add') return add('Cars',(c.status==='inspection'?'Inspection added: ':'Car added: ')+lab);
+    if(t==='del') return add('Cars','Car deleted: '+lab);
+    if(o.status!==n.status && n.status==='paid') return add('Cars','Marked paid: '+lab);
+    if(!o.inspReceived && n.inspReceived) return add('Cars','Inspection marked received: '+lab);
+    if(o.inspReceived && !n.inspReceived) return add('Cars','Inspection back to not received: '+lab);
+    const ch=logChanges(o,n,['id'],{detail:'name',buyPrice:'buy price',otherExp:'other exp'}); if(ch) add('Cars','Car edited: '+(o.detail||'Car')+' — '+ch);
+  });
+  each('carRevEntries',(t,o,n)=>{ const c=n||o; add('Cars',(t==='add'?'Car revenue added: ':t==='del'?'Car revenue deleted: ':'Car revenue edited: ')+(c.count||0)+' cars · '+(c.country||'')+' · '+(c.date||'')); });
+  // money owed to me / by me
+  each('pr',(t,o,n)=>{ const r=n||o, kind=r.type==='payable'?'I owe':'Owed to me', lab=(r.name||'')+' · '+money(r.amount,r.currency);
+    if(t==='add') return add('Debts',kind+' added: '+lab);
+    if(t==='del') return add('Debts',kind+' removed: '+lab);
+    const ch=logChanges(o,n,['id']); if(ch) add('Debts',kind+' edited: '+(o.name||'')+' — '+ch);
+  });
+  // assets bought to sell
+  each('assets',(t,o,n)=>{ const a=n||o;
+    if(t==='add') return add('Assets','Asset added: '+a.name+' · cost '+money(assetCost(a)));
+    if(t==='del') return add('Assets','Asset deleted: '+a.name+' · cost '+money(assetCost(a)));
+    if(o.status!=='sold' && n.status==='sold'){ const pl=assetRealPL(n); return add('Assets','Sold: '+n.name+' for '+money(n.soldPrice)+' · '+(pl>=0?'profit ':'loss ')+money(Math.abs(pl))+' · dated '+(n.soldDate||'')); }
+    if(o.name!==n.name) add('Assets','Renamed: '+o.name+' → '+n.name);
+    if((+o.price||0)!==(+n.price||0)) add('Assets',n.name+': price '+money(o.price)+' → '+money(n.price));
+    if((+o.target||0)!==(+n.target||0)) add('Assets',n.name+': target selling price '+((+o.target)?money(o.target):'—')+' → '+((+n.target)?money(n.target):'—'));
+    const oc={}, nc={}; (o.costs||[]).forEach(k=>oc[k.id]=k); (n.costs||[]).forEach(k=>nc[k.id]=k);
+    Object.keys(nc).forEach(id=>{ const k=nc[id], p=oc[id];
+      if(!p) add('Assets','Cost added to '+n.name+': '+(k.label||'cost')+' · '+money(k.amount));
+      else if(JSON.stringify(p)!==JSON.stringify(k)){ const ch=logChanges(p,k,['id','txnId','expTxnId'],{label:'name'}); add('Assets','Cost on '+n.name+' edited: '+(p.label||'cost')+(ch?' — '+ch:' — counted in expenses changed')); } });
+    Object.keys(oc).forEach(id=>{ if(!nc[id]) add('Assets','Cost removed from '+n.name+': '+(oc[id].label||'cost')+' · '+money(oc[id].amount)); });
+  });
+  // gold, sellers
+  each('gold',(t,o,n)=>{ const g=n||o; add('Gold',(t==='add'?'Gold added: ':t==='del'?'Gold removed: ':'Gold edited: ')+(g.grams||0)+' g'+(t==='chg'?' — '+logChanges(o,n,['id']):'')); });
+  each('sellers',(t,o,n)=>{ const r=n||o; add('Sellers',(t==='add'?'Seller added: ':t==='del'?'Seller removed: ':'Seller edited: ')+(r.name||'')); });
+  // balances typed by hand
+  Object.keys(now.accounts).forEach(k=>{ const a=+b.accounts[k]||0, c=+now.accounts[k]||0; if(Math.abs(a-c)>=0.005) add('Accounts','Balance: '+accName(k)+' '+money(a,accCurrency(k))+' → '+money(c,accCurrency(k))); });
+  // settings
+  if(b.salary!==now.salary) add('Settings','Automatic salary changed');
+  Object.keys(LOG_SET).forEach(k=>{ if(b.settings[k]===now.settings[k]) return; const o=JSON.parse(b.settings[k]), n=JSON.parse(now.settings[k]);
+    add('Settings', (k==='cloudUrl'||(o&&typeof o==='object')||(n&&typeof n==='object')) ? LOG_SET[k]+' changed' : LOG_SET[k]+': '+logFv(o)+' → '+logFv(n)); });
+  _logBase=now;
+  if(!out.length) return;
+  const ts=Date.now(); S.actLog=S.actLog||[];
+  if(out.length>40) S.actLog.push({ts,sec:'Other',text:'Many changes at once ('+out.length+' items), for example a restore or an import'});
+  else out.forEach(e=>S.actLog.push({ts,sec:e.sec,text:e.text}));
+  if(S.actLog.length>1500) S.actLog=S.actLog.slice(-1500);
+}
+function openActLog(sec){
+  if(sec!=null){ _logSec=sec; _logN=200; }
+  const all=(S.actLog||[]).slice().reverse();
+  const secs=['Expenses','Revenue','Cars','Assets','Accounts','Debts','Gold','Sellers','Settings','Other'].filter(k=>all.some(e=>e.sec===k));
+  if(_logSec!=='All' && !secs.includes(_logSec)) _logSec='All';
+  const rows=all.filter(e=>_logSec==='All'||e.sec===_logSec), shown=rows.slice(0,_logN);
+  let day='', html='';
+  shown.forEach(e=>{ const d=new Date(e.ts), dl=d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+    if(dl!==day){ day=dl; html+=`<div class="sec" style="margin-top:14px"><h3>${dl}</h3></div>`; }
+    html+=`<div class="kv" style="align-items:flex-start"><span style="flex:1;min-width:0"><span class="dim" style="font-size:11px">${d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})} · ${e.sec}</span><br><span style="word-break:break-word">${esc(e.text)}</span></span></div>`; });
+  openSheet(`
+   <h2>📜 Log it</h2>
+   <p class="hint" style="margin-top:0">Everything you do in the app, newest first. Bank messages that arrive by themselves are not listed.</p>
+   <div class="chiprow">${['All',...secs].map(k=>`<button class="${k===_logSec?'on':''}" onclick="openActLog('${k}')" style="white-space:nowrap">${k} ${k==='All'?all.length:all.filter(e=>e.sec===k).length}</button>`).join('')}</div>
+   ${html||'<p class="hint" style="text-align:center;margin:26px 0">Nothing yet. The history starts from now: add, edit or delete something and it shows here.</p>'}
+   ${rows.length>shown.length?`<button class="btn ghost" onclick="_logN+=200;openActLog()">Show older (${rows.length-shown.length} more)</button>`:''}
+  `);
+}
 /* home "Difference" card → change in total account balances, month by month */
 function openDiffMonths(){
   _sheetBack=openDiffMonths;
@@ -1937,6 +2038,13 @@ function doTransfer(from){
 function tsDate(ts){ ts=+ts; if(!(ts>0)) return ''; const now=Date.now(); if(ts>now+3600e3 || ts<now-90*86400e3) return ''; const d=new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function tsTime(ts){ if(!ts)return ''; const d=new Date(ts); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
 /* pull a merchant/shop name out of a bank SMS */
+function smsSender(raw){   // incoming transfer: "Name: RAMADAN EL HAYEK" or "From Alias: 66360727"
+  const s=(''+(raw||''));
+  const n=s.match(/\bname\s*[:\-]\s*([^\r\n]{2,45}?)\s*(?:\r?\n|value date|date\s*:|the avail|available|$)/i);
+  if(n&&n[1].trim().length>=2) return n[1].trim();
+  const a=s.match(/from alias\s*[:\-]\s*(\S+)/i);
+  return a?a[1]:'';
+}
 function smsMerchant(raw){
   const s=(''+(raw||''));
   const one=(re)=>{ const m=s.match(re); if(m&&m[1]){ let x=m[1].split(/\r?\n/)[0].replace(/[.,\-\s]+$/,'').trim(); if(x.length>=2 && x.length<=45) return x; } return null; };
@@ -2471,13 +2579,15 @@ async function syncCloud(opts){
     const localEmpty = (S.cars||[]).length===0 && (S.txns||[]).length<3 && Object.values(S.accounts||{}).every(v=>!v);
     if(d.state && ((d.updatedAt||0) > (S.updatedAt||0) || localEmpty)){        // remote is newer → adopt
       S={...clone(DEFAULT),...d.state}; localStorage.setItem(LS,JSON.stringify(S));
+      _logBase=null;                                          // Log it: what the cloud brings is not something I did
       retitleOldSms();                                        // re-title merchants on the freshly-adopted data
       migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // re-apply one-time migrations to adopted data
-      render();
+      render(); logRebase();
     }
     const ri=await fetch(base+'/inbox',{headers:cloudHeaders()});
     const di=await ri.json(); const items=di.inbox||[]; let applied=0;
     items.forEach(it=>{ if(applyInboxItem(it))applied++; });
+    if(applied) logRebase();                                  // bank messages arrive by themselves: not logged
     if(items.length){ try{ await fetch(base+'/inbox',{method:'DELETE',headers:cloudHeaders()}); }catch(e){} }
     if(applied){ localStorage.setItem(LS,JSON.stringify(S)); render(); toast(applied+' bank update'+(applied>1?'s':'')+' added'); }
     await cloudPush();
@@ -2532,15 +2642,18 @@ function parseSms(raw){
   // transaction amount + its currency (prefer a number next to a currency code — avoids the "2" in VISA2)
   let amount=NaN, amtCur='QAR';
   // "Amount: CZK 350" — any 3-letter currency code right after "Amount" (never the Available-balance number)
-  let am=norm.match(/amount\s*[:：]?\s*([A-Za-z]{3})\s*([\d,]+(?:\.\d+)?)/i);
+  let am=norm.match(/amount\s*[:：]?\s*([A-Za-z]{3})\s*([\d,]+(?:\.\d+)?|\.\d+)/i);          // also "QAR .5" (bank fee)
   if(am && !/^(of|for|due)$/i.test(am[1])){ amtCur=normCur(am[1]); amount=num(am[2]); }
+  if(isNaN(amount)){ am=norm.match(/amount\s*[:：]\s*([\d,]+(?:\.\d+)?|\.\d+)(?![\d\/-])/i); if(am){ amount=num(am[1]); amtCur=balCur||''; } }   // "Amount: 13200" with no currency: never take the balance instead
   if(isNaN(amount)){ am=norm.match(new RegExp('('+CURS+')\\s*([\\d,]+(?:\\.\\d+)?)','i')); if(am){ amtCur=normCur(am[1]); amount=num(am[2]); } }
   if(isNaN(amount)){ am=norm.match(new RegExp('([\\d,]+(?:\\.\\d+)?)\\s*('+CURS+')','i')); if(am){ amount=num(am[1]); amtCur=normCur(am[2]); } }
   if(isNaN(amount)){ const any=norm.match(/([\d,]+\.\d{1,2}|\d{2,}[\d,]*)/); if(any) amount=num(any[1]); }
   // NB: "credited" = money in; plain "credit" (as in "credit card") must NOT count as income
   const credit=/credited|deposit|received|salary|refund|reversal|\bcr\b|إيداع|اضاف|راتب|استلام|مستلم/i.test(raw);
   const debit=/debited|\bdebit\b|purchase|withdraw|spent|deducted|payment|\bpos\b|paid|\bused\b|شراء|سحب|خصم|دفع|مشترى/i.test(raw);
-  const type = (credit && !debit) ? 'income' : 'expense';
+  // money sent TO me: "There was a fund transfer to your account … From Alias: … Name: …" / "Your account was credited"
+  const moneyIn=/transfer(?:red)?\s+to\s+your\s+account|from\s+alias|account\s+was\s+credited|credited\s+to\s+your\s+account|تم\s*(?:إيداع|ايداع)|حوالة\s*واردة/i.test(raw) && !/to\s+alias/i.test(raw);
+  const type = (moneyIn || (credit && !debit)) ? 'income' : 'expense';
   return {amount,amtCur,availBalance,balCur,type};
 }
 /* auto-categorise an expense from its merchant / message text */
@@ -2677,7 +2790,10 @@ function applyInboxItem(it){
   // record the spend/deposit for the category tab (no balance effect — the bank balance is authoritative)
   if(hasAmount){
     if(type==='income'){
-      log('📩',det,'Bank SMS → '+accName(acc)+fx,amount,cur,1,date,null,{kind:'income',account:acc,detail:det});
+      const inName=smsSender(it.raw);                 // who sent it, when the bank says so
+      const inDet=inName?('From '+inName):(/salary|راتب/i.test(it.raw||'')?'Salary received':(/to\s+alias/i.test(it.raw||'')?det:'Money received'));
+      const outCr=/to\s+alias/i.test(it.raw||'');       // a transfer I SENT to a company alias (CR-…): kept exactly as before
+      log('📩',inDet,outCr?('Bank SMS → '+accName(acc)+fx):('Money in → '+accName(acc)+fx+' · balance only, not counted'),amount,cur,1,date,null,{kind:'income',account:acc,detail:inDet});
     }else{
       log('📩',det,'Bank SMS · '+accName(acc)+fx,amount,cur,-1,date,null,{kind:'expense',account:acc,detail:det});
       { const nx=S.txns[S.txns.length-1]; const mk=merchantKey(nx); nx.cat=it.category||(isFixedItem({...nx,raw:it.raw})?FIXED_CAT:null)||(S.settings.catMemory||{})[mk]||categorize(it.raw||det); if(nx.cat===FIXED_CAT) nx.fixed=true; }   // learned merchant wins for NEW entries
@@ -3178,6 +3294,7 @@ runAutoSalary();          // add this month's salary automatically if due
 seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
 recordDailyBalance();     // snapshot today's total balance for the monthly Difference field
 render();
+logRebase();              // Log it: from here on, every change I make is recorded
 refreshFX();              // silent live FX on open
 syncCloud();              // pull cloud state + bank-SMS inbox on open (if connected)
 checkUpdate();            // auto-load a newer deployed version if one is live
