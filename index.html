@@ -310,7 +310,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-no-quick-buttons';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-gold-places';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -371,7 +371,7 @@ const LOG_SET={monthlySalary:'Monthly salary',salaryByMonth:'Salary for a month'
 function logSnap(){
   const m=a=>{ const o={}; (a||[]).forEach(x=>{ if(x&&x.id) o[x.id]=JSON.stringify(x); }); return o; };
   const st={}; Object.keys(LOG_SET).forEach(k=>st[k]=JSON.stringify(S.settings[k]==null?null:S.settings[k]));
-  return {txns:m(S.txns),cars:m(S.cars),pr:m(S.pr),gold:m(S.gold),sellers:m(S.sellers),assets:m(S.assets),carRevEntries:m(S.carRevEntries),accounts:{...S.accounts},salary:JSON.stringify(S.salary||null),settings:st};
+  return {txns:m(S.txns),cars:m(S.cars),pr:m(S.pr),gold:m(S.gold),sellers:m(S.sellers),assets:m(S.assets),carRevEntries:m(S.carRevEntries),goldPlaces:m(S.goldPlaces),accounts:{...S.accounts},salary:JSON.stringify(S.salary||null),settings:st};
 }
 function logRebase(){ try{ _logBase=logSnap(); }catch(e){ _logBase=null; } }
 function logFv(v){ return (v==null||v==='')?'—':(typeof v==='object'?'…':(''+v)); }
@@ -431,6 +431,7 @@ function logDiff(){
   });
   // gold, sellers
   each('gold',(t,o,n)=>{ const g=n||o; add('Gold',(t==='add'?'Gold added: ':t==='del'?'Gold removed: ':'Gold edited: ')+(g.grams||0)+' g'+(t==='chg'?' — '+logChanges(o,n,['id']):'')); });
+  each('goldPlaces',(t,o,n)=>{ const r=n||o, q=r.rest?'the rest':(r.liras+' liras'); add('Gold',(t==='add'?'Gold place added: ':t==='del'?'Gold place removed: ':'Gold place edited: ')+(r.name||'')+' · '+q+(t==='chg'&&o.name!==n.name?' (was '+o.name+')':'')+(t==='chg'&&!o.rest&&!n.rest&&o.liras!==n.liras?' (was '+o.liras+')':'')); });
   each('sellers',(t,o,n)=>{ const r=n||o; add('Sellers',(t==='add'?'Seller added: ':t==='del'?'Seller removed: ':'Seller edited: ')+(r.name||'')); });
   // balances typed by hand
   Object.keys(now.accounts).forEach(k=>{ const a=+b.accounts[k]||0, c=+now.accounts[k]||0; if(Math.abs(a-c)>=0.005){ const cl=k==='cash'?(S.cashLog||[]).slice(-1)[0]:null; add('Accounts','Balance: '+accName(k)+' '+money(a,accCurrency(k))+' → '+money(c,accCurrency(k))+(cl&&cl.note&&Date.now()-cl.ts<3000?' · why: '+cl.note:'')); } });
@@ -1856,6 +1857,53 @@ function saveEditCarRevEntry(id,mo){
 function delCarRevEntry(id,mo){ S.carRevEntries=(S.carRevEntries||[]).filter(x=>x.id!==id); save(); openCarRevMonth(mo); toast('Deleted'); }
 
 /* ---------------- GOLD ---------------- */
+/* ---- Gold places: who is holding the gold. One place can hold "the rest" (total minus the others), worked out by the app. ---- */
+function goldLirasTotal(grams){ if(grams==null) grams=S.gold.reduce((s,g)=>s+g.grams,0); return Math.round(grams/(+S.settings.liraGrams||8)*100)/100; }
+function goldPlaceRows(grams){
+  const total=goldLirasTotal(grams), P=S.goldPlaces||[];
+  const fixed=P.filter(p=>!p.rest).reduce((s,p)=>s+(+p.liras||0),0), restP=P.find(p=>p.rest);
+  const left=Math.round((total-fixed)*100)/100;
+  return {total,fixed,left,restP,rows:P.map(p=>({...p,n:p.rest?Math.max(0,left):(+p.liras||0)}))};
+}
+function goldPlacesHtml(grams){
+  const g=goldPlaceRows(grams), lg=+S.settings.liraGrams||8, L=n=>n.toLocaleString('en',{maximumFractionDigits:2})+' lira'+(n===1?'':'s');
+  const status = g.left<0 ? `<span style="color:var(--red)">${L(-g.left)} more than you own</span>`
+               : g.restP ? `<span style="color:var(--green)">all ${L(g.total)} placed</span>`
+               : g.left>0 ? `<span style="color:var(--amber)">${L(g.left)} not placed</span>` : `<span style="color:var(--green)">all ${L(g.total)} placed</span>`;
+  return `<div class="sec" style="margin-top:16px"><h3>📍 Where the gold is</h3><a onclick="openGoldPlace('')">+ Add place</a></div>
+   ${g.rows.length?g.rows.map(p=>`<div class="kv tap" onclick="openGoldPlace('${p.id}')" style="align-items:flex-start"><span style="flex:1;min-width:0"><b>${esc(p.name||'—')}</b><br><span class="dim" style="font-size:11px">${[p.note?esc(p.note):'',p.rest?'the rest':''].filter(Boolean).join(' · ')||'tap to edit'}</span></span><span style="text-align:right"><b>${L(p.n)}</b><br><span class="dim" style="font-size:11px">${(p.n*lg).toLocaleString('en',{maximumFractionDigits:2})} g · ${fmt(goldValueQAR(p.n*lg),'QAR')}</span></span></div>`).join(''):'<p class="hint">No place added yet.</p>'}
+   <div class="kv"><span class="dim" style="font-size:12px">Total ${L(g.total)}</span><span style="font-size:12px;font-weight:700">${status}</span></div>`;
+}
+function openGoldPlace(id){
+  const p=(S.goldPlaces||[]).find(x=>x.id===id)||{id:'',name:'',liras:'',note:'',rest:false}, g=goldPlaceRows();
+  const others=g.fixed-(p.id&&!p.rest?(+p.liras||0):0), restNow=Math.max(0,Math.round((g.total-others)*100)/100);
+  openSheet(`
+   <h2>📍 ${p.id?'Edit place':'Add a place'}</h2>
+   <label class="f">Who has it / where</label><input id="gpName" value="${esc(p.name||'')}" placeholder="e.g. Mam, safe at home">
+   <label class="f">How many liras</label><input id="gpLiras" type="text" inputmode="decimal" value="${p.rest?'':(p.liras||'')}" placeholder="e.g. 2" ${p.rest?'disabled':''}>
+   <label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="gpRest" ${p.rest?'checked':''} style="width:auto" onchange="document.getElementById('gpLiras').disabled=this.checked"> Has the rest (now ${restNow} of ${g.total} liras, worked out by the app)</label>
+   <label class="f">Note <span class="dim" style="font-weight:500">(optional)</span></label><input id="gpNote" value="${esc(p.note||'')}" placeholder="e.g. English lira">
+   <button class="btn gold" onclick="saveGoldPlace('${p.id}')">Save</button>
+   ${p.id?`<button class="btn red" onclick="delGoldPlace('${p.id}')">Delete this place</button>`:''}
+   <button class="btn ghost" onclick="openGold()">← Back</button>
+  `);
+}
+function saveGoldPlace(id){
+  const name=document.getElementById('gpName').value.trim(), rest=document.getElementById('gpRest').checked, n=num(document.getElementById('gpLiras').value), note=document.getElementById('gpNote').value.trim();
+  if(!name) return toast('Enter a name');
+  if(!rest && !(n>0)) return toast('Enter how many liras');
+  S.goldPlaces=S.goldPlaces||[];
+  if(rest) S.goldPlaces.forEach(x=>{ if(x.rest && x.id!==id){ x.rest=false; x.liras=0; } });   // only one place can hold "the rest"
+  let p=S.goldPlaces.find(x=>x.id===id); if(!p){ p={id:uid()}; S.goldPlaces.push(p); }
+  p.name=name; p.note=note; p.rest=rest; p.liras=rest?0:n;
+  save(); openGold(); toast('Saved');
+}
+function delGoldPlace(id){ if(!confirm('Delete this place?')) return; S.goldPlaces=(S.goldPlaces||[]).filter(x=>x.id!==id); save(); openGold(); toast('Deleted'); }
+function migrateGoldPlacesV1(){   // user (13 Dec 2026): 4 English liras with Sharef, 2 with Mam, the rest with Esraa
+  if(S.settings.goldPlacesV1) return; S.settings.goldPlacesV1=true;
+  if(!(S.goldPlaces&&S.goldPlaces.length)) S.goldPlaces=[{id:'gp-sharef',name:'Sharef',liras:4,note:'English lira',rest:false},{id:'gp-mam',name:'Mam',liras:2,note:'',rest:false},{id:'gp-esraa',name:'Esraa',liras:0,note:'',rest:true}];
+  save();
+}
 function openGold(){
   const grams=S.gold.reduce((s,g)=>s+g.grams,0);
   const valQAR=goldValueQAR(grams);
@@ -1868,6 +1916,7 @@ function openGold(){
    <div class="kv"><span>Current value</span><span>${fmt(valQAR,'QAR')}</span></div>
    <div class="kv"><span>Total invested</span><span>${fmt(buyQAR,'QAR')}</span></div>
    <div class="kv"><span>Profit / loss</span><span style="color:${pl>=0?'var(--green)':'var(--red)'}">${pl>=0?'+':'−'}${fmt(Math.abs(pl),'QAR')}</span></div>
+   ${goldPlacesHtml(grams)}
 
    <div style="display:flex;gap:8px;margin-top:14px">
      <button class="btn gold" style="margin:0" onclick="refreshGold()">↻ Refresh price</button>
@@ -2661,7 +2710,7 @@ async function syncCloud(opts){
       S={...clone(DEFAULT),...d.state}; localStorage.setItem(LS,JSON.stringify(S));
       _logBase=null;                                          // Log it: what the cloud brings is not something I did
       retitleOldSms();                                        // re-title merchants on the freshly-adopted data
-      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); runAutoRecurring();   // re-apply one-time migrations to adopted data
+      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); migrateGoldPlacesV1(); runAutoRecurring();   // re-apply one-time migrations to adopted data
       render(); logRebase();
     }
     const ri=await fetch(base+'/inbox',{headers:cloudHeaders()});
@@ -3374,7 +3423,7 @@ migrateUaeRate();         // UAE default car revenue 850 → 500 (once)
 migrateCatMemory();       // re-key learned categories to the smarter merchant keys (once)
 runAutoSalary();          // add this month's salary automatically if due
 navWrapAll();              // ✕ on a sheet = back one screen
-seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
+seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); migrateGoldPlacesV1(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
 recordDailyBalance();     // snapshot today's total balance for the monthly Difference field
 render();
 logRebase();              // Log it: from here on, every change I make is recorded
