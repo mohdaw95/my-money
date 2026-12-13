@@ -193,7 +193,7 @@
 </div>
 
 <!-- ============ SHEET ============ -->
-<div class="scrim" id="scrim" onclick="if(event.target===this)sheetX()">
+<div class="scrim" id="scrim" onclick="if(event.target===this)sheetCloseAll()">
   <div class="sheet" id="sheet"><div class="grab"></div><button class="sheetX" onclick="sheetX()" aria-label="Close">✕</button><div id="sheetBody"></div></div>
 </div>
 <div class="toast" id="toast"></div>
@@ -316,7 +316,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-cash-history';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-x-goes-back';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -677,9 +677,40 @@ function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.
 
 /* ---------------- SHEET FRAMEWORK ---------------- */
 let _onClose=null;   // per-sheet close handler (the ✕ / scrim uses it); null = plain close to home
-function openSheet(html,onClose){ _onClose=onClose||null; document.getElementById('sheetBody').innerHTML=html; document.getElementById('scrim').classList.add('open'); }
-function closeSheet(){ _onClose=null; document.getElementById('scrim').classList.remove('open'); }
-function sheetX(){ if(_onClose){ const f=_onClose; f(); } else closeSheet(); }   // ✕ mirrors the sheet's own Close
+/* Screen trail: ✕ goes back ONE screen (the one I came from) and only returns home when there is none.
+   Every function that draws a sheet is wrapped once at start-up (navWrapAll), so each open is remembered with its arguments. */
+let _navStack=[], _navCur=null, _navPending=null, _navGoingBack=false, _navOpens=0;
+function navWrapAll(){
+  Object.keys(window).forEach(name=>{ let f; try{ f=window[name]; }catch(e){ return; }
+    if(typeof f!=='function' || f._nav || ['openSheet','closeSheet','sheetX','sheetCloseAll','navWrapAll'].includes(name)) return;
+    let src=''; try{ src=Function.prototype.toString.call(f); }catch(e){ return; }
+    if(src.indexOf('openSheet(')<0 || src.indexOf('[native code]')>=0) return;
+    const w=function(...args){ const prev=_navPending, mine={name,args}; _navPending=mine; const r=f.apply(this,args); if(_navPending===mine) _navPending=prev; return r; };   // not consumed = it did not draw a sheet
+    w._nav=true; try{ window[name]=w; }catch(e){}
+  });
+}
+function openSheet(html,onClose){
+  const op=_navPending; _navPending=null; _navOpens++;
+  const sc=document.getElementById('scrim'), sh=document.getElementById('sheet');
+  if(!sc.classList.contains('open')) _navStack=[];                                   // opened from the home screen: a new trail
+  else if(!_navGoingBack && _navCur && !(op && op.name===_navCur.name)){                // same screen redrawn (filter, month chip) = no new step
+    const i=op?_navStack.map(e=>e.name).lastIndexOf(op.name):-1;
+    if(i>=0) _navStack.length=i;                                                       // a "Back" or "Save" returned to a screen I already passed
+    else _navStack.push({name:_navCur.name,args:_navCur.args,scroll:sh?sh.scrollTop:0});
+  }
+  _navCur=op;
+  _onClose=onClose||null; document.getElementById('sheetBody').innerHTML=html; sc.classList.add('open');
+}
+function closeSheet(){ _onClose=null; _navStack=[]; _navCur=null; document.getElementById('scrim').classList.remove('open'); }
+function sheetCloseAll(){ closeSheet(); }                                             // tap outside the sheet: straight back to the home screen
+function sheetX(){
+  if(_onClose){ const f=_onClose; f(); return; }                                      // this sheet has its own way back
+  while(_navStack.length){ const e=_navStack.pop(), n=_navOpens;                       // ✕ = the previous screen, at the same scroll position
+    _navGoingBack=true; try{ window[e.name].apply(null,e.args); }catch(err){} _navGoingBack=false;
+    if(_navOpens!==n){ const sh=document.getElementById('sheet'); if(sh) sh.scrollTop=e.scroll||0; return; }
+  }
+  closeSheet();
+}
 function accountOptions(sel){ return ACCTS.map(a=>`<option value="${a.key}"${sel===a.key?' selected':''}>${a.ic} ${a.name} (${a.cur})</option>`).join(''); }
 function curOptions(sel){ return ['QAR','JOD','AED','USD'].map(c=>`<option ${sel===c?'selected':''}>${c}</option>`).join(''); }
 function dateField(id){ return `<label class="f">Date</label><input type="date" id="${id}" value="${today()}">`; }
@@ -3346,6 +3377,7 @@ migrateEsraaSplit();      // Shopping↔Esraa rename split (once)
 migrateUaeRate();         // UAE default car revenue 850 → 500 (once)
 migrateCatMemory();       // re-key learned categories to the smarter merchant keys (once)
 runAutoSalary();          // add this month's salary automatically if due
+navWrapAll();              // ✕ on a sheet = back one screen
 seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); migrateCashLogV1(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
 recordDailyBalance();     // snapshot today's total balance for the monthly Difference field
 render();
