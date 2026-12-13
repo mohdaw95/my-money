@@ -315,7 +315,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-insp-in-receivable';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-challenger-sold';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -827,6 +827,19 @@ function migrateAssetsV3(){   // user (23 Nov 2026): undo everything related to 
   delete S.settings.nwOpeningAdj;                                                      // its net-worth history adjustment
   const ex=S.settings.exitItems=S.settings.exitItems||[];                              // back in the Exit plan as before
   if(!ex.some(i=>/challenger/i.test(i.name||''))){ const at=ex.findIndex(i=>/patrol/i.test(i.name||'')); ex.splice(at>=0?at+1:ex.length,0,{name:'Dodge challenger',value:15000}); }
+  save();
+}
+function migrateAssetsV4(){   // user (13 Dec 2026): Challenger back as an asset (12,000 + all its costs incl. Fahes 150 + ترخيص 120), sold for 13,000, dated 2 months back
+  if(S.settings.assetsV4) return; S.settings.assetsV4=true; S.assets=S.assets||[];
+  if(!S.assets.some(a=>a.id==='asset-challenger'||/challenger/i.test(a.name||''))){
+    const a={id:'asset-challenger',name:'Dodge Challenger',price:12000,date:'2026-07-30',target:null,status:'active',links:[],costs:[]};
+    const rows=[['Fast Fix Service',4500,'2026-08-19','ik5zjsub'],['Fawran 66252484',500,'2026-08-11','iy5hzmfs'],['Fawran 33202130',120,'2026-08-05','iodcamd7'],['Al Sahrawi Technical',450,'2026-08-03','ibyse4n5'],['Teyseer Petrol Station',246,'2026-08-03','iq8zhka7'],['Perfect Fix for Car',630,'2026-08-03','ie4h4pgm'],['Car breakdown',100,'2026-08-03','i5dn56td'],['بركدون دودج',120,'2026-10-10','iej6paj3'],['QIC insurance',600,'2026-11-02','i0tb2rhs'],['Fahes inspection (Al Egda)',150,'2026-12-01','ic5k2q3u'],['ترخيص الدودج تشالنجر',120,'2026-12-10','i2icxw5e']];
+    rows.forEach(([label,amount,date,tid],i)=>{ const linked=linkAssetTxn(S.txns.find(t=>t.id===tid),a); a.costs.push({id:'ch'+i,label,amount,date,txnId:linked?tid:null}); });
+    if(linkAssetTxn(S.txns.find(t=>t.id==='ipcpozb4'),a)) a.links.push('ipcpozb4');   // "Car purshase dodge" 2,200: part of the 12,000 purchase
+    a.status='sold'; a.soldPrice=13000; a.soldDate='2026-10-13';                       // loss lands in October revenue; bank balances untouched
+    S.assets.push(a);
+    S.settings.exitItems=(S.settings.exitItems||[]).filter(i=>!/challenger/i.test(i.name||''));   // sold: no longer something to sell in the Exit plan
+  }
   save();
 }
 function migratePastFixedV1(){
@@ -2459,7 +2472,7 @@ async function syncCloud(opts){
     if(d.state && ((d.updatedAt||0) > (S.updatedAt||0) || localEmpty)){        // remote is newer → adopt
       S={...clone(DEFAULT),...d.state}; localStorage.setItem(LS,JSON.stringify(S));
       retitleOldSms();                                        // re-title merchants on the freshly-adopted data
-      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); runAutoRecurring();   // re-apply one-time migrations to adopted data
+      migrateEsraaSplit(); migrateUaeRate(); migrateCatMemory(); seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // re-apply one-time migrations to adopted data
       render();
     }
     const ri=await fetch(base+'/inbox',{headers:cloudHeaders()});
@@ -3159,7 +3172,7 @@ migrateEsraaSplit();      // Shopping↔Esraa rename split (once)
 migrateUaeRate();         // UAE default car revenue 850 → 500 (once)
 migrateCatMemory();       // re-key learned categories to the smarter merchant keys (once)
 runAutoSalary();          // add this month's salary automatically if due
-seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
+seedRecurring(); migrateFixedCat(); migrateFixedCatV2(); migrateGenRevV1(); migrateFxV1(); migrateFxV2(); migratePastFixedV1(); migrateAssetsV1(); migrateAssetsV2(); migrateAssetsV3(); migrateAssetsV4(); runAutoRecurring();   // fixed monthly expenses + the ثابت كل شهر category
 recordDailyBalance();     // snapshot today's total balance for the monthly Difference field
 render();
 refreshFX();              // silent live FX on open
