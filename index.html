@@ -310,7 +310,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-gold-places';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-bank-fees';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -581,6 +581,7 @@ function render(){
       <div class="ic">🐖</div><div class="nm">Savings this month</div>
       <div class="bal" style="color:${cmSavings>=0?'var(--green)':'var(--red)'}">${fmt(cmSavings,'QAR')}</div>
       <div class="sub">salary + all rev − exp</div>
+      ${(()=>{ const pe=projSavingsMonthEnd(); return pe==null?'':`<div class="sub" style="margin-top:2px">≈ <b style="color:${pe>=0?'var(--green)':'var(--red)'}">${fmt(pe,'QAR')}</b> by month end <span class="dim">(spending at this pace, revenue so far)</span></div>`; })()}
     </div>
     <div class="acard tap" onclick="openFixedMonths()">
       <div class="ic">📌</div><div class="nm">Monthly fixed avg</div>
@@ -2899,6 +2900,24 @@ function setMerchantCat(i,cat){
 /* OTP / verification texts carry the transfer amount but are NOT a real debit — must be skipped
    so a Fawran (or any) transfer isn't counted twice (once for the OTP, once for the actual debit) */
 function isOtp(raw){ return /\botp\b|one[\s-]?time\s+(password|passcode|pin|code)|verification\s+code|\bpasscode\b|security\s+code|رمز\s*التحقق|رمز\s*الدخول|كلمة\s*المرور\s*لمرة|رمز\s*لمرة|لا\s*تشاركه?|رمز\s*سري/i.test(''+(raw||'')); }
+/* Bank fees (user, 13 Dec 2026): anything like a bank charge goes into ONE line per month, not one entry per message.
+   A fee = a message that names a fee/charge, or a plain "Your account was debited" with no shop and a small amount (0.5 Fawran fee, 2, 30…). */
+const BANK_FEE_CAT='Bank fees';
+function isBankFee(raw,amountQAR){
+  const s=(''+(raw||''));
+  if(/to\s+alias|purchase|location\s*:|cheque|شراء|كليك/i.test(s)) return false;
+  if(/\b(fee|fees|charge|charges|commission)\b|رسوم|عمولة/i.test(s)) return (+amountQAR||0)<=100;
+  return /account\s+was\s+debited/i.test(s) && (+amountQAR||0)<=50;
+}
+function addBankFee(amountQAR,date,time,acc){
+  const mo=(date||today()).slice(0,7), name='Bank fees · '+monthLabel(mo);
+  let x=S.txns.find(t=>t.bankFee===mo);
+  if(!x){ x={id:uid(),emoji:'🏦',title:name,sub:'',amount:0,currency:'QAR',dir:-1,date,time,effects:null,edit:{kind:'expense',account:acc,detail:name},cat:BANK_FEE_CAT,catEdited:true,bankFee:mo,fees:[]}; S.txns.push(x); }
+  x.fees=x.fees||[]; x.fees.push({d:date,t:time,a:amountQAR});
+  x.amount=Math.round(((+x.amount||0)+(+amountQAR||0))*100)/100;       // += keeps any correction I made by hand
+  x.date=date; x.time=time;
+  x.sub='Bank SMS · '+accName(acc)+' · '+x.fees.length+' fee'+(x.fees.length>1?'s':'')+' this month';
+}
 function applyInboxItem(it){
   if(isOtp(it.raw)) return false;   // skip OTP/verification messages entirely
   const p=parseSms(it.raw);
@@ -2919,16 +2938,20 @@ function applyInboxItem(it){
   const fx = (msgCur!=='QAR') ? '  ·  '+fmt(rawAmount,msgCur) : '';   // note the original foreign amount
 
   // record the spend/deposit for the category tab (no balance effect — the bank balance is authoritative)
+  let feeOnly=false;
   if(hasAmount){
     if(type==='income'){
       const inName=smsSender(it.raw);                 // who sent it, when the bank says so
       const inDet=inName?('From '+inName):(/salary|راتب/i.test(it.raw||'')?'Salary received':'Money received');
       log('📩',inDet,'Money in → '+accName(acc)+fx+' · balance only, not counted',amount,cur,1,date,null,{kind:'income',account:acc,detail:inDet});
+    }else if(isBankFee(it.raw,amount)){
+      addBankFee(amount,date,time,acc);                // small bank charges: one line for the whole month
+      feeOnly=true;
     }else{
       log('📩',det,'Bank SMS · '+accName(acc)+fx,amount,cur,-1,date,null,{kind:'expense',account:acc,detail:det});
       { const nx=S.txns[S.txns.length-1]; const mk=merchantKey(nx); nx.cat=it.category||(isFixedItem({...nx,raw:it.raw})?FIXED_CAT:null)||(S.settings.catMemory||{})[mk]||categorize(it.raw||det); if(nx.cat===FIXED_CAT) nx.fixed=true; }   // learned merchant wins for NEW entries
     }
-    const x=S.txns[S.txns.length-1]; x.time=time; x.raw=it.raw;   // merchant time + keep full message
+    if(!feeOnly){ const x=S.txns[S.txns.length-1]; x.time=time; x.raw=it.raw; }   // merchant time + keep full message
   }
   // reflect the balance: the bank's available balance is the source of truth (in the account's own currency).
   // otherwise only income adds — expenses never reduce the balance / net worth (tracked for budgeting only).
@@ -3274,6 +3297,15 @@ function saveMonthOverride(mapKey, mo, inputId, reopenFn){
   if(raw===''){ delete S.settings[mapKey][mo]; }
   else { const n=num(raw); if(isNaN(n))return toast('Enter a number'); S.settings[mapKey][mo]=n; }
   save(); reopenFn(mo); toast('Saved');
+}
+/* where this month's savings will land: the full salary is already counted, so take off the spending still to come
+   (same estimate as the Avg exp / day card: pace till month end + fixed bills not paid yet). Revenue: only what is in so far. */
+function projSavingsMonthEnd(){
+  const cur=curMonth(), day=Math.max(1,+today().slice(8,10)), dim=daysInMonth(cur);
+  if(savingsManual(cur)!=null || (S.settings.expOverride||{})[cur]!=null || day>=dim) return null;
+  const a=expStats(cur,day), b=expStats(monthShift(cur,-1),daysInMonth(monthShift(cur,-1))), fp=fixedPending(cur);
+  const pace=(day<7&&b.avg>0)?b.avg:a.avg, toCome=pace*(dim-day)+fp.total;
+  return Math.round(savingsForMonth(cur)-toCome);
 }
 function savingsManual(mo){ const o=S.settings.savingsByMonth||{}; return (o[mo]!=null && o[mo]!=='')? (+o[mo]||0) : null; }
 function savingsForMonth(mo){ const m=savingsManual(mo); return m!=null ? m : salaryForMonth(mo)+carRevForMonth(mo)+genRevForMonth(mo)+assetPLForMonth(mo)-expForMonth(mo); }
