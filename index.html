@@ -310,7 +310,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-bank-fees';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-savings-as-before';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -581,7 +581,6 @@ function render(){
       <div class="ic">🐖</div><div class="nm">Savings this month</div>
       <div class="bal" style="color:${cmSavings>=0?'var(--green)':'var(--red)'}">${fmt(cmSavings,'QAR')}</div>
       <div class="sub">salary + all rev − exp</div>
-      ${(()=>{ const pe=projSavingsMonthEnd(); return pe==null?'':`<div class="sub" style="margin-top:2px">≈ <b style="color:${pe>=0?'var(--green)':'var(--red)'}">${fmt(pe,'QAR')}</b> by month end <span class="dim">(spending at this pace, revenue so far)</span></div>`; })()}
     </div>
     <div class="acard tap" onclick="openFixedMonths()">
       <div class="ic">📌</div><div class="nm">Monthly fixed avg</div>
@@ -3297,15 +3296,6 @@ function saveMonthOverride(mapKey, mo, inputId, reopenFn){
   if(raw===''){ delete S.settings[mapKey][mo]; }
   else { const n=num(raw); if(isNaN(n))return toast('Enter a number'); S.settings[mapKey][mo]=n; }
   save(); reopenFn(mo); toast('Saved');
-}
-/* where this month's savings will land: the full salary is already counted, so take off the spending still to come
-   (same estimate as the Avg exp / day card: pace till month end + fixed bills not paid yet). Revenue: only what is in so far. */
-function projSavingsMonthEnd(){
-  const cur=curMonth(), day=Math.max(1,+today().slice(8,10)), dim=daysInMonth(cur);
-  if(savingsManual(cur)!=null || (S.settings.expOverride||{})[cur]!=null || day>=dim) return null;
-  const a=expStats(cur,day), b=expStats(monthShift(cur,-1),daysInMonth(monthShift(cur,-1))), fp=fixedPending(cur);
-  const pace=(day<7&&b.avg>0)?b.avg:a.avg, toCome=pace*(dim-day)+fp.total;
-  return Math.round(savingsForMonth(cur)-toCome);
 }
 function savingsManual(mo){ const o=S.settings.savingsByMonth||{}; return (o[mo]!=null && o[mo]!=='')? (+o[mo]||0) : null; }
 function savingsForMonth(mo){ const m=savingsManual(mo); return m!=null ? m : salaryForMonth(mo)+carRevForMonth(mo)+genRevForMonth(mo)+assetPLForMonth(mo)-expForMonth(mo); }
