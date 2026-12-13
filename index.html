@@ -159,13 +159,7 @@
   <!-- ACCOUNT CARDS -->
   <div class="cards" id="cards"></div>
 
-  <!-- ACTIONS -->
-  <div class="actions">
-    <button class="act" onclick="openRevenue()"><span class="em">💰</span>Revenue</button>
-    <button class="act" onclick="openExpense()"><span class="em">🧾</span>Expense</button>
-    <button class="act" onclick="openSalary()"><span class="em">💼</span>Salary</button>
-    <button class="act" onclick="openPR()"><span class="em">🤝</span>Owe / Owed</button>
-  </div>
+  <!-- the Revenue / Expense / Salary / Owe-Owed quick buttons were removed (user, 13 Dec 2026): each one is still reachable from its own screen -->
 
   <!-- CARS -->
   <div class="sec"><h3>🚗 Cars</h3><a onclick="openCarAdd()">+ Add car</a></div>
@@ -316,7 +310,7 @@ function num(v){
   s=s.replace(/[^0-9.\-]/g,'');
   return parseFloat(s);
 }
-const APP_VERSION='2026-12-13-x-goes-back';   // bump on every deploy so phones auto-refresh
+const APP_VERSION='2026-12-13-no-quick-buttons';   // bump on every deploy so phones auto-refresh
 // self-update: fetch the live index bypassing cache; if a newer version is out, reload into it
 async function checkUpdate(){
   try{
@@ -2281,6 +2275,7 @@ function openSettings(){
    <button class="btn ghost" onclick="refreshFX().then(()=>{openSettings();toast('Rates refreshed')})">↻ Refresh live FX</button>
    <button class="btn ghost" onclick="openFxFixed()">✈️ Travel rates (my own fixed rates)</button>
    <button class="btn ghost" onclick="openRecurring()">🔁 Fixed monthly expenses</button>
+   <button class="btn ghost" onclick="openSalary()">💼 Automatic salary</button>
    <button class="btn ghost" onclick="openCloud()">☁️ Cloud sync ${cloudBase()?'· on':''}</button>
    <button class="btn ghost" onclick="openBackup()">💾 Backup &amp; restore</button>
   `);
@@ -3109,6 +3104,7 @@ function openExpMonths(){
   openSheet(`
    <h2>🧾 Expenses by month</h2>
    <div class="kv"><span style="font-weight:800">All-time spent</span><span style="font-weight:800;color:var(--red)">${fmt(grand,'QAR')}</span></div>
+   <button class="btn ghost" style="margin-top:8px" onclick="openExpense()">➕ Add an expense by hand</button>
    <label class="f" style="margin-top:6px">Pick a month → per day / per category</label>
    <div class="list" style="margin-top:6px">${months.length? months.map(mo=>`
      <div class="item tap" onclick="openExpMonth('${mo}')"><div class="em">📅</div>
